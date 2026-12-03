@@ -90,13 +90,13 @@ router.post("/accept-existing", authenticate, existingThrottle, async (req, res)
   try {
     const accepted = await sequelize.transaction(async transaction => {
       const action = await consume({ token, purpose: "INVITE", transaction });
-      if (!action) return false;
+      if (!action) { console.warn("Invitation rejected: token missing, expired or consumed"); return false; }
       const user = await User.findByPk(req.user.id, { transaction });
-      if (!user || user.email.toLowerCase() !== action.email || !user.emailVerifiedAt) ineligible();
+      if (!user || user.email.toLowerCase() !== action.email || !user.emailVerifiedAt) { console.warn("Invitation rejected: signed-in account mismatch or unverified account"); ineligible(); }
       const workspace = await Workspace.findByPk(action.workspaceId, { transaction });
-      if (!workspace || workspace.status !== "ACTIVE") ineligible();
+      if (!workspace || workspace.status !== "ACTIVE") { console.warn("Invitation rejected: workspace missing or inactive"); ineligible(); }
       const membership = await WorkspaceMembership.findOne({ where: { workspaceId: action.workspaceId, userId: user.id }, transaction });
-      if (membership) ineligible();
+      if (membership) { console.warn("Invitation rejected: membership already exists"); ineligible(); }
       await WorkspaceMembership.create({
         id: randomUUID(), workspaceId: action.workspaceId, userId: user.id,
         role: action.workspaceRole, status: "ACTIVE"
@@ -126,11 +126,11 @@ router.post("/accept-new", newThrottle, async (req, res) => {
     const hash = await bcrypt.hash(password, 12);
     const accepted = await sequelize.transaction(async transaction => {
       const action = await consume({ token, purpose: "INVITE", transaction });
-      if (!action) return false;
+      if (!action) { console.warn("Invitation rejected: token missing, expired or consumed"); return false; }
       const existing = await User.findOne({ where: { email: action.email }, transaction });
-      if (existing) ineligible();
+      if (existing) { console.warn("Invitation rejected: invited email already has an account"); ineligible(); }
       const workspace = await Workspace.findByPk(action.workspaceId, { transaction });
-      if (!workspace || workspace.status !== "ACTIVE") ineligible();
+      if (!workspace || workspace.status !== "ACTIVE") { console.warn("Invitation rejected: workspace missing or inactive"); ineligible(); }
       const user = await User.create({
         username: username.trim(), email: action.email, password: hash,
         role: "VIEWER", emailVerifiedAt: new Date()
