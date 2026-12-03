@@ -1,3 +1,6 @@
+const { FIREWALL_ACTIONS, executeFirewallResponse } = require("./firewallResponse");
+const { deviceTelemetry } = require("./firewallProvisioning");
+
 const ResponsePlaybook =
 require("../models/ResponsePlaybook");
 
@@ -15,103 +18,81 @@ const {
 // EXECUTE INCIDENT RESPONSE PLAYBOOK
 // ========================================================
 
-const executePlaybookUnlocked = async (incident) => {
+async function executePlaybook(incident) {
     if (!incident?.workspaceId) {
         throw new Error("Workspace identity required for playbook execution");
     }
-        // =================================================
-        // DDOS V2 SAFETY GUARD
-        // Monitoring and incident creation only.
-        // Never execute automatic response actions for DDOS.
-        // =================================================
+    const attackType = String(incident.attackType || "").trim().toUpperCase();
+    if (attackType === "DDOS") {
+        console.log(`DDOS SAFETY: Automatic response disabled for incident ${incident.id}`);
+        return null;
+    }
 
-        if (
-            String(incident.attackType || "")
-                .trim()
-                .toUpperCase() === "DDOS"
-        ) {
-            console.log(
-                `DDOS SAFETY: Automatic response disabled for incident ${incident.id}`
-            );
-
-            return null;
-        }
-    try {
-
-        // =================================================
-        // FIND MATCHING PLAYBOOK
-        // =================================================
-
-        const playbook =
-        await ResponsePlaybook.findOne({
-
-            where: {
-
-                triggerType:
-                    incident.attackType,
-
-                severity:
-                    incident.severity,
-
-                enabled: true,
-                workspaceId: incident.workspaceId
-
-            }
-
-        });
-
-
-        if (!playbook) {
-
-            console.log(
-                `No matching playbook for ${incident.attackType} / ${incident.severity}`
-            );
-
-            return null;
-
-        }
-
+    const where = {
+        triggerType: incident.attackType, severity: incident.severity,
+        enabled: true, workspaceId: incident.workspaceId
+    };
+    const trustedDetection = deviceTelemetry.getStore()?.detector === "BRUTE_FORCE";
+    const approved = trustedDetection && await ResponsePlaybook.findOne({
+        where: { ...where, action: "BLOCK_IP", firewallApproved: true },
+        order: [["id", "ASC"]]
+    });
+    const playbook = approved || await ResponsePlaybook.findOne({ where });
+    if (!playbook) {
 
         console.log(
-            "Executing Playbook:",
-            playbook.name
+            `No matching playbook for ${incident.attackType} / ${incident.severity}`
         );
 
+        return null;
 
-        console.log(
-            `Playbook Action: ${playbook.action}`
-        );
-
-
-        console.log(
-            `Response Target: ${incident.sourceIP}`
-        );
+    }
 
 
-        // =================================================
-        // EXECUTE RESPONSE
-        // =================================================
+    console.log(
+        "Executing Playbook:",
+        playbook.name
+    );
 
-        // Prevent repeated successful responses for the same incident.
-        if (playbook.action === "BLOCK_IP") {
-            const previousBlock = await ResponseAction.findOne({
-                where: {
-                    incidentId: incident.id,
-                    workspaceId: incident.workspaceId,
-                    action: "BLOCK_IP",
-                    target: incident.sourceIP,
-                    status: "SUCCESS"
-                }
+
+    console.log(
+        `Playbook Action: ${playbook.action}`
+    );
+
+
+    console.log(
+        `Response Target: ${incident.sourceIP}`
+    );
+
+
+    // =================================================
+    // EXECUTE RESPONSE
+    // =================================================
+
+    if (FIREWALL_ACTIONS.has(playbook.action)) {
+        try {
+            const result = await executeFirewallResponse({
+                workspaceId: incident.workspaceId,
+                incidentId: incident.id,
+                action: playbook.action,
+                target: incident.sourceIP,
+                playbookId: playbook.id
             });
-
-            if (previousBlock) {
-                console.log(
-                    `BLOCK_IP SKIPPED: Incident ${incident.id} already has successful response ${previousBlock.id}`
-                );
-                return null;
-            }
+            await incident.reload();
+            return { playbook, result };
+        } catch (error) {
+            if (!error.statusCode) throw error;
+            console.log(`Firewall playbook skipped for incident ${incident.id}: ${error.message}`);
+            return { playbook, result: { status: "SKIPPED", message: error.message } };
         }
+    }
 
+    const run = () => executeSimulatedPlaybook(incident, playbook);
+    return attackType === "BRUTE_FORCE" ? withIncidentLock(incident.id, run) : run();
+}
+
+async function executeSimulatedPlaybook(incident, playbook) {
+    try {
         const result =
         await executeResponse(
 
@@ -168,14 +149,6 @@ const executePlaybookUnlocked = async (incident) => {
         // UPDATE INCIDENT
         // =================================================
 
-        // Only real successful responses establish containment.
-        // Simulated actions must not imply real containment.
-        if (result.success && result.simulated !== true) {
-
-            incident.status =
-                "CONTAINED";
-
-        }
 
 
         incident.timeline = [
@@ -254,22 +227,6 @@ const executePlaybookUnlocked = async (incident) => {
 
     }
 
-};
+}
 
-
-const executePlaybook = async (incident) => {
-    if (
-        String(incident.attackType || "").trim().toUpperCase() === "BRUTE_FORCE"
-    ) {
-        return withIncidentLock(
-            incident.id,
-            () => executePlaybookUnlocked(incident)
-        );
-    }
-
-    return executePlaybookUnlocked(incident);
-};
-
-module.exports = {
-    executePlaybook
-};
+module.exports = { executePlaybook };
