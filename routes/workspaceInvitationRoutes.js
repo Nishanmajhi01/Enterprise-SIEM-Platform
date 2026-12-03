@@ -15,13 +15,28 @@ const authenticate = require("../middleware/authMiddleware");
 const workspaceAuth = require("../middleware/workspaceAuth");
 const workspaceRbac = require("../middleware/workspaceRbac");
 const router = express.Router();
-const throttle = rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHeaders: "draft-7", legacyHeaders: false });
+// Separate operation budgets so sending invitations cannot exhaust acceptance.
+const invitationLimiter = (limit, authenticated = false) => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  ...(authenticated ? { keyGenerator: req => String(req.user.id) } : {}),
+  handler: (req, res) => {
+    const retryAfter = Math.max(1, Math.ceil(((req.rateLimit?.resetTime?.getTime() || Date.now() + 900000) - Date.now()) / 1000));
+    res.set("Retry-After", String(retryAfter));
+    return res.status(429).json({ message: "Too many invitation requests. Please try again in " + retryAfter + " seconds.", retryAfter });
+  }
+});
+const sendThrottle = invitationLimiter(8, true);
+const existingThrottle = invitationLimiter(20, true);
+const newThrottle = invitationLimiter(20);
 const validEmail = value => typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const roles = ["ADMIN", "ANALYST", "VIEWER"];
 const ineligible = () => { const error = new Error("Invitation is not eligible"); error.code = "INVITE_INELIGIBLE"; throw error; };
 
-router.post("/", authenticate, workspaceAuth, workspaceRbac("ADMIN"), throttle, async (req, res) => {
+router.post("/", authenticate, workspaceAuth, workspaceRbac("ADMIN"), sendThrottle, async (req, res) => {
   const { email, role = "VIEWER" } = req.body || {};
   if (!validEmail(email) || !roles.includes(role)) return res.status(400).json({ message: "Valid email and workspace role required" });
   if (!configured()) return res.status(503).json({ message: "Invitation email delivery is not configured" });
@@ -69,7 +84,7 @@ router.post("/", authenticate, workspaceAuth, workspaceRbac("ADMIN"), throttle, 
 
 // Existing users must sign in before joining an additional workspace.
 // The authenticated account must match the email the invitation was sent to.
-router.post("/accept-existing", authenticate, throttle, async (req, res) => {
+router.post("/accept-existing", authenticate, existingThrottle, async (req, res) => {
   const { token } = req.body || {};
   if (!validToken(token)) return res.status(400).json({ message: "Invalid or expired invitation" });
   try {
@@ -100,7 +115,7 @@ router.post("/accept-existing", authenticate, throttle, async (req, res) => {
 
 // A new invitee chooses their own password. The invitation itself proves
 // control of the destination mailbox; no password is ever sent by email.
-router.post("/accept-new", throttle, async (req, res) => {
+router.post("/accept-new", newThrottle, async (req, res) => {
   const { token, username, password } = req.body || {};
   if (!validToken(token) || typeof username !== "string" || username.trim().length < 3 ||
       username.trim().length > 100 || typeof password !== "string" ||
