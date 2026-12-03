@@ -1,3 +1,4 @@
+const { deviceTelemetry } = require("../services/firewallProvisioning");
 const {
     processSecurityEvent
 } = require("../services/eventPipeline");
@@ -56,7 +57,15 @@ exports.ingestLog = async (req, res) => {
         };
 
         const result =
-        await processSecurityEvent(eventData);
+        await deviceTelemetry.run({
+            deviceId: device.id,
+            workspaceId: req.workspaceId,
+            sourceIP: log.sourceIP,
+            windowsFailedLogin: device.type === "WINDOWS" && log.channel === "Security" &&
+                log.provider === "Microsoft-Windows-Security-Auditing" && log.eventId === 4625,
+            eventTime: typeof log.eventTime === "string" ? Date.parse(log.eventTime) : NaN,
+            recordId: log.recordId
+        }, () => processSecurityEvent(eventData));
 
         res.json({
 

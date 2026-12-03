@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Net;
+using System.Net.Sockets;
+using System.Xml.Linq;
 
 var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "NexusSIEM-Agent");
 using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "config.json")));
@@ -66,8 +69,24 @@ while (!cancellation.IsCancellationRequested)
                 string? message;
                 try { message = record.FormatDescription(); }
                 catch (EventLogException) { message = null; }
+                string? sourceIP = null;
+                if (channel == "Security" && record.Id == 4625 &&
+                    record.ProviderName == "Microsoft-Windows-Security-Auditing")
+                {
+                    var xml = XDocument.Parse(record.ToXml());
+                    XNamespace ns = "http://schemas.microsoft.com/win/2004/08/events/event";
+                    var address = xml.Root?.Element(ns + "EventData")?.Elements(ns + "Data")
+                        .FirstOrDefault(field => (string?)field.Attribute("Name") == "IpAddress")?.Value;
+                    if (IPAddress.TryParse(address, out var ip))
+                    {
+                        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+                        if (ip.AddressFamily == AddressFamily.InterNetwork) sourceIP = ip.ToString();
+                    }
+                }
                 var payload = new {
-                    eventType = channel == "Security" ? "WINDOWS_SECURITY" : "WINDOWS_EVENT",
+                    eventType = sourceIP != null ? "WINDOWS_SECURITY_4625" :
+                        channel == "Security" ? "WINDOWS_SECURITY" : "WINDOWS_EVENT",
+                    sourceIP,
                     hostname = Environment.MachineName,
                     channel, eventId = record.Id, recordId = id,
                     provider = record.ProviderName,

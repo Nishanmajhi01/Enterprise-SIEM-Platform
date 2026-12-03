@@ -324,7 +324,9 @@ as:"events"
 
 model:ResponseAction,
 
-as:"responseActions"
+as:"responseActions",
+where: { workspaceId: req.workspaceId },
+required: false
 
 },
 
@@ -922,12 +924,25 @@ exports.resolveIncident = async (req, res) => {
 
 
 exports.containIncident = async (req, res) => {
-    return res.status(501).json({
-        message: "Containment execution is not yet implemented",
-        details:
-            "No firewall action was executed. " +
-            "The incident status and response history remain unchanged."
-    });
+    const { executeFirewallResponse } = require("../services/firewallResponse");
+    const { uuid } = require("../services/firewallProvisioning");
+    const incidentId = Number(req.params.id);
+    const { integrationId, action, target, reason } = req.body || {};
+    if (!Number.isSafeInteger(incidentId) || incidentId <= 0 ||
+        typeof integrationId !== "string" || !uuid.test(integrationId)) {
+        return res.status(400).json({ message: "A valid incident and firewall integration are required" });
+    }
+    try {
+        const result = await executeFirewallResponse({
+            workspaceId: req.workspaceId, incidentId, integrationId, action, target,
+            actorId: req.user.id, reason
+        });
+        return res.status(result.status === "FAILED" ? 502 : result.status === "UNCERTAIN" ? 202 : 200).json(result);
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            message: error.statusCode ? error.message : "Firewall response could not be confirmed"
+        });
+    }
 };
 
 
