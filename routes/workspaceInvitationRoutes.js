@@ -34,7 +34,7 @@ const newThrottle = invitationLimiter(20);
 const validEmail = value => typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const roles = ["ADMIN", "ANALYST", "VIEWER"];
-const ineligible = () => { const error = new Error("Invitation is not eligible"); error.code = "INVITE_INELIGIBLE"; throw error; };
+const ineligible = (message = "Invitation is not eligible") => { const error = new Error(message); error.code = "INVITE_INELIGIBLE"; throw error; };
 
 router.post("/", authenticate, workspaceAuth, workspaceRbac("ADMIN"), sendThrottle, async (req, res) => {
   const { email, role = "VIEWER" } = req.body || {};
@@ -96,7 +96,7 @@ router.post("/accept-existing", authenticate, existingThrottle, async (req, res)
       const workspace = await Workspace.findByPk(action.workspaceId, { transaction });
       if (!workspace || workspace.status !== "ACTIVE") { console.warn("Invitation rejected: workspace missing or inactive"); ineligible(); }
       const membership = await WorkspaceMembership.findOne({ where: { workspaceId: action.workspaceId, userId: user.id }, transaction });
-      if (membership) { console.warn("Invitation rejected: membership already exists"); ineligible(); }
+      if (membership) { console.warn("Invitation rejected: membership already exists"); ineligible("You already have a membership in this workspace."); }
       await WorkspaceMembership.create({
         id: randomUUID(), workspaceId: action.workspaceId, userId: user.id,
         role: action.workspaceRole, status: "ACTIVE"
@@ -106,7 +106,7 @@ router.post("/accept-existing", authenticate, existingThrottle, async (req, res)
     return accepted ? res.json({ message: "Invitation accepted. Workspace access granted." }) :
       res.status(400).json({ message: "Invalid, expired, or ineligible invitation" });
   } catch (error) {
-    if (error.code === "INVITE_INELIGIBLE") return res.status(400).json({ message: "Invalid, expired, or ineligible invitation" });
+    if (error.code === "INVITE_INELIGIBLE") return res.status(400).json({ message: error.message === "Invitation is not eligible" ? "This invitation cannot be accepted. Check that you are signed in with the invited email, or request a new invitation." : error.message });
     if (error.name === "SequelizeUniqueConstraintError") return res.status(409).json({ message: "Workspace membership already exists" });
     console.error("Invitation acceptance failed:", error.message);
     return res.status(500).json({ message: "Unable to accept invitation" });
@@ -128,7 +128,7 @@ router.post("/accept-new", newThrottle, async (req, res) => {
       const action = await consume({ token, purpose: "INVITE", transaction });
       if (!action) { console.warn("Invitation rejected: token missing, expired or consumed"); return false; }
       const existing = await User.findOne({ where: { email: action.email }, transaction });
-      if (existing) { console.warn("Invitation rejected: invited email already has an account"); ineligible(); }
+      if (existing) { console.warn("Invitation rejected: invited email already has an account"); ineligible("An account already exists for this invitation. Please sign in with the invited email and reopen this link."); }
       const workspace = await Workspace.findByPk(action.workspaceId, { transaction });
       if (!workspace || workspace.status !== "ACTIVE") { console.warn("Invitation rejected: workspace missing or inactive"); ineligible(); }
       const user = await User.create({
@@ -144,7 +144,7 @@ router.post("/accept-new", newThrottle, async (req, res) => {
     return accepted ? res.status(201).json({ message: "Invitation accepted. Please sign in." }) :
       res.status(400).json({ message: "Invalid, expired, or ineligible invitation. Existing users must sign in first." });
   } catch (error) {
-    if (error.code === "INVITE_INELIGIBLE") return res.status(400).json({ message: "Invalid, expired, or ineligible invitation" });
+    if (error.code === "INVITE_INELIGIBLE") return res.status(400).json({ message: error.message === "Invitation is not eligible" ? "This invitation cannot be accepted. Check that you are signed in with the invited email, or request a new invitation." : error.message });
     if (error.name === "SequelizeUniqueConstraintError") return res.status(409).json({ message: "Account or membership already exists" });
     console.error("New invitation acceptance failed:", error.message);
     return res.status(500).json({ message: "Unable to accept invitation" });
