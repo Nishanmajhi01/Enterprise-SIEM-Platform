@@ -24,6 +24,8 @@ workspaceId: {
     onDelete: "RESTRICT"
 },
 
+firewallIntegrationId: { type: DataTypes.UUID, allowNull: true },
+
 incidentId:{
 type:DataTypes.INTEGER,
 allowNull:false

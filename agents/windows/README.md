@@ -23,3 +23,5 @@ To remove:
     .\Uninstall.ps1
 
 Disable the registered device or rotate its key separately in the dashboard. This preview is unsigned and requires validation before production use.
+
+The updated collector includes the network IPv4 source from native Windows Security 4625 records when available. A platform operator must separately approve this device for automatic firewall response. See [Firewall response](../../docs/FIREWALL_RESPONSE.md).

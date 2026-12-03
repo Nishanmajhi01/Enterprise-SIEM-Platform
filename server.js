@@ -100,6 +100,7 @@ app.use("/api/events", eventRoutes);
 app.use("/api/alerts", alertRoutes);
 app.use("/api/threat", threatRoutes);
 app.use("/api/incidents", incidentRoutes);
+app.use("/api/firewalls", require("./routes/firewallRoutes"));
 app.use("/api/audit", auditRoutes);
 app.use("/api/simulator", simulatorRoutes);
 app.use("/api/threat-intel", threatIntelRoutes);

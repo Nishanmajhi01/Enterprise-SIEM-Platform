@@ -1,4 +1,5 @@
 const net = require("node:net");
+const { deviceTelemetry } = require("../services/firewallProvisioning");
 const {
     createSecurityAlert
 } = require("../services/alertService");
@@ -6,7 +7,7 @@ const {
 
 // Temporary in-memory failed-login tracker.
 // Key = source IP
-// Value = array of timestamps.
+// Value = failed login records observed in the current window.
 const attempts = new Map();
 const pendingAlerts = new Set();
 const MAX_TRACKERS = 10000;
@@ -14,7 +15,7 @@ const MAX_TRACKERS = 10000;
 // Remove expired counters to avoid unbounded memory growth.
 function pruneExpiredAttempts(now) {
     for (const [key, timestamps] of attempts) {
-        const recent = timestamps.filter(time => now - time <= WINDOW_MS);
+        const recent = timestamps.filter(attempt => now - attempt.time <= WINDOW_MS);
         if (recent.length === 0) attempts.delete(key);
         else if (recent.length !== timestamps.length) attempts.set(key, recent);
     }
@@ -62,7 +63,14 @@ async function detectBruteForce(event) {
     */
 
     const ip = event.sourceIP;
-    const attemptKey = `${workspaceId}:${ip}`;
+    const telemetry = deviceTelemetry.getStore();
+    const now = Date.now();
+    const deviceId = telemetry?.workspaceId === workspaceId && telemetry.sourceIP === ip &&
+        telemetry.windowsFailedLogin && event.eventType === "WINDOWS_SECURITY_4625" &&
+        Number.isSafeInteger(telemetry.recordId) && telemetry.recordId > 0 &&
+        telemetry.eventTime >= now - WINDOW_MS && telemetry.eventTime <= now + 10000
+        ? telemetry.deviceId : null;
+    const attemptKey = `${workspaceId}:${deviceId ?? "unverified"}:${ip}`;
 
     if (
         !ip ||
@@ -81,13 +89,13 @@ async function detectBruteForce(event) {
     ==========================================
     */
 
-    const now = Date.now();
     pruneExpiredAttempts(now);
     if (pendingAlerts.has(attemptKey)) return null;
     // Cap distinct sources to prevent unbounded state growth under spoofed traffic.
     if (!attempts.has(attemptKey) && attempts.size >= MAX_TRACKERS) return null;
     const recent = attempts.get(attemptKey) || [];
-    recent.push(now);
+    if (deviceId && recent.some(attempt => attempt.recordId === telemetry.recordId)) return null;
+    recent.push({ time: now, recordId: deviceId ? telemetry.recordId : null, counted: true });
 
 
     /*
@@ -96,8 +104,8 @@ async function detectBruteForce(event) {
     ==========================================
     */
 
-    const recentAttempts = recent.filter(time => now - time <= WINDOW_MS);
-    attempts.set(attemptKey, recentAttempts);
+    const recentAttempts = recent.filter(attempt => attempt.counted);
+    attempts.set(attemptKey, recent);
 
     console.log(
         `FAILED LOGIN: ${ip} | Attempts: ${recentAttempts.length}/${THRESHOLD}`
@@ -123,7 +131,7 @@ async function detectBruteForce(event) {
 
     pendingAlerts.add(attemptKey);
     try {
-    const alert = await createSecurityAlert({
+    const alertData = {
         workspaceId,
 
         title:
@@ -152,7 +160,10 @@ async function detectBruteForce(event) {
         riskScore:
             85
 
-    });
+    };
+    const alert = deviceId
+        ? await deviceTelemetry.run({ ...telemetry, detector: "BRUTE_FORCE" }, () => createSecurityAlert(alertData))
+        : await createSecurityAlert(alertData);
 
 
     console.log(
@@ -166,7 +177,8 @@ async function detectBruteForce(event) {
     ==========================================
     */
 
-    attempts.delete(attemptKey);
+    if (deviceId) recentAttempts.forEach(attempt => { attempt.counted = false; });
+    else attempts.delete(attemptKey);
     return alert;
     } finally {
         pendingAlerts.delete(attemptKey);
