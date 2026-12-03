@@ -63,6 +63,7 @@ async function executeFirewallResponse({ workspaceId, incidentId, integrationId,
         if (action === "BLOCK_IP" && target !== incident.sourceIP) {
             throw reject(400, "Block target must match the incident source IP");
         }
+        let playbookName = null;
         if (automatic) {
             const telemetry = deviceTelemetry.getStore();
             if (!integration.automatic || action !== "BLOCK_IP" ||
@@ -80,6 +81,7 @@ async function executeFirewallResponse({ workspaceId, incidentId, integrationId,
                 transaction, lock: transaction.LOCK.UPDATE
             });
             if (!playbook) throw reject(403, "Firewall playbook is not approved");
+            playbookName = playbook.name;
         }
         if (await blockedExecution(integration, transaction)) {
             throw reject(409, "Firewall has an in-progress response or needs operator reconciliation");
@@ -101,6 +103,7 @@ async function executeFirewallResponse({ workspaceId, incidentId, integrationId,
                 mode: automatic ? "AUTOMATIC" : "MANUAL",
                 actor: automatic ? "AUTOMATION_ENGINE" : actorId,
                 playbookId: playbookId ?? null,
+                playbook: playbookName,
                 reason: reason?.trim() ?? null,
                 simulated: false,
                 verification: "PENDING"
