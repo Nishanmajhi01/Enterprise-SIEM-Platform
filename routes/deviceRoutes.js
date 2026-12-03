@@ -25,10 +25,10 @@ router.post(
     deviceController.registerDevice
 );
 
-// List devices: all workspace roles
+// List devices: operational roles only
 router.get(
     "/",
-    workspaceRbac("ADMIN", "ANALYST", "VIEWER"),
+    workspaceRbac("ADMIN", "ANALYST"),
     deviceController.getDevices
 );
 
